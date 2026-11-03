@@ -20,6 +20,7 @@ import {
   STATUS_LABELS as MATCH_STATUS_LABELS,
   STATUS_COLORS as MATCH_STATUS_COLORS,
 } from "@/lib/gasto-matching/status";
+import { buildBuyerLists, type BuyerList, type WishRow } from "@/app/ventas/shared";
 import type { Item } from "@/lib/types";
 import type { PurchaseMatchStatus } from "@/lib/gasto-matching/types";
 
@@ -27,6 +28,9 @@ import type { PurchaseMatchStatus } from "@/lib/gasto-matching/types";
 // are meaningful states worth filtering by (most items currently have
 // neither), unlike revisión where null just collapses into "nuevo".
 const NONE = "__none__";
+// Stands for "every buyer without a linked email" in the Comprador filter —
+// anonymous lists have no name to tell apart, so they filter as one group.
+const ANON_BUYERS = "__anon__";
 
 // Best-to-worst / most-to-least-urgent / earliest-to-latest rank, not
 // alphabetical — same order each OPTIONS list is itself defined in.
@@ -827,6 +831,13 @@ export default function RevisionList() {
   const [conditionFiltro, setConditionFiltro] = useState<Set<string>>(new Set());
   const [matchFiltro, setMatchFiltro] = useState<Set<string>>(new Set());
   const [precioFiltro, setPrecioFiltro] = useState<Set<string>>(new Set());
+  const [ventaFiltro, setVentaFiltro] = useState<Set<string>>(new Set());
+  // Buyers (by user id, or ANON_BUYERS) whose list an article must be on.
+  const [buyerFiltro, setBuyerFiltro] = useState<Set<string>>(new Set());
+  // Every buyer's list, for the Comprador filter. Only the owner can read
+  // these (owner_wishlists returns nothing for an Editor), in which case
+  // the filter simply doesn't appear.
+  const [buyerLists, setBuyerLists] = useState<BuyerList[]>([]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   // Keyed by área — each área's table sorts independently, since they're
   // rendered as separate <table>s and there's no reason picking a sort
@@ -857,11 +868,14 @@ export default function RevisionList() {
       // item is always the primary photo (same convention as
       // items-list.tsx). Link count is a flat id list — the table's
       // tiny enough that no per-item count view exists for it.
-      const [itemsRes, photosRes, linksRes, matchesRes] = await Promise.all([
+      const [itemsRes, photosRes, linksRes, matchesRes, wishRes] = await Promise.all([
         supabase.from("items").select("*"),
         supabase.from("item_photos").select("item_id, url, thumb_url, md_url").order("sort_order"),
         supabase.from("item_links").select("item_id"),
         supabase.from("item_purchase_matches").select("item_id, status").eq("is_active", true),
+        // A failed or empty read (an Editor, or no lists) just hides the
+        // Comprador filter — it never blocks the screen.
+        supabase.rpc("owner_wishlists"),
       ]);
       if (cancelled) return;
 
@@ -900,6 +914,7 @@ export default function RevisionList() {
         matchStatus: matchStatuses.get(item.id) ?? null,
       }));
       setItems(rows);
+      setBuyerLists(wishRes.error ? [] : buildBuyerLists((wishRes.data ?? []) as WishRow[]));
       setError(null);
       setLoading(false);
       setRefreshing(false);
@@ -993,6 +1008,22 @@ export default function RevisionList() {
       return next;
     });
   }
+  function toggleVenta(value: string) {
+    setVentaFiltro((prev) => {
+      const next = new Set(prev);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
+  }
+  function toggleBuyer(value: string) {
+    setBuyerFiltro((prev) => {
+      const next = new Set(prev);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
+  }
   function toggleMatch(value: string) {
     setMatchFiltro((prev) => {
       const next = new Set(prev);
@@ -1001,6 +1032,20 @@ export default function RevisionList() {
       return next;
     });
   }
+
+  // Buyers with a linked email get a pill each; the rest filter as one.
+  const namedBuyers = useMemo(() => buyerLists.filter((l) => !l.anonymous && l.email), [buyerLists]);
+  const anonymousBuyerCount = useMemo(() => buyerLists.filter((l) => l.anonymous || !l.email).length, [buyerLists]);
+  // The articles on any selected buyer's list; null when no buyer is picked.
+  const itemIdsOnBuyerLists = useMemo(() => {
+    if (buyerFiltro.size === 0) return null;
+    const ids = new Set<string>();
+    for (const list of buyerLists) {
+      if (!buyerFiltro.has(list.anonymous || !list.email ? ANON_BUYERS : list.key)) continue;
+      for (const entry of list.items) ids.add(entry.itemId);
+    }
+    return ids;
+  }, [buyerFiltro, buyerLists]);
 
   const filteredItems = useMemo(() => {
     let result = items;
@@ -1018,8 +1063,10 @@ export default function RevisionList() {
     if (conditionFiltro.size > 0) result = result.filter((i) => conditionFiltro.has(i.condition_rating ?? NONE));
     if (matchFiltro.size > 0) result = result.filter((i) => matchFiltro.has(i.matchStatus ?? NONE));
     if (precioFiltro.size > 0) result = result.filter((i) => precioFiltro.has(i.asking_price != null ? "con" : "sin"));
+    if (ventaFiltro.size > 0) result = result.filter((i) => ventaFiltro.has(i.status));
+    if (itemIdsOnBuyerLists) result = result.filter((i) => itemIdsOnBuyerLists.has(i.id));
     return result;
-  }, [items, search, priorityFiltro, reviewStatusFiltro, typeFiltro, conditionFiltro, matchFiltro, precioFiltro]);
+  }, [items, search, priorityFiltro, reviewStatusFiltro, typeFiltro, conditionFiltro, matchFiltro, precioFiltro, ventaFiltro, itemIdsOnBuyerLists]);
 
   const chips: FilterChip[] = [
     ...Array.from(priorityFiltro).map((v) => ({ id: `priority:${v}`, label: v === NONE ? "Sin prioridad" : PRIORITY_LABELS[v as keyof typeof PRIORITY_LABELS] })),
@@ -1028,6 +1075,11 @@ export default function RevisionList() {
     ...Array.from(conditionFiltro).map((v) => ({ id: `condition:${v}`, label: v === NONE ? "Sin condición" : CONDITION_LABELS[v as keyof typeof CONDITION_LABELS] })),
     ...Array.from(matchFiltro).map((v) => ({ id: `match:${v}`, label: v === NONE ? "Sin match" : MATCH_STATUS_LABELS[v as PurchaseMatchStatus] })),
     ...Array.from(precioFiltro).map((v) => ({ id: `precio:${v}`, label: v === "con" ? "Con precio de venta" : "Sin precio de venta" })),
+    ...Array.from(ventaFiltro).map((v) => ({ id: `venta:${v}`, label: STATUS_OPTIONS.find((o) => o.value === v)?.label ?? v })),
+    ...Array.from(buyerFiltro).map((v) => ({
+      id: `buyer:${v}`,
+      label: v === ANON_BUYERS ? "Compradores anónimos" : (buyerLists.find((l) => l.key === v)?.email ?? "Comprador"),
+    })),
   ];
 
   function handleRemoveChip(id: string) {
@@ -1040,6 +1092,8 @@ export default function RevisionList() {
     else if (kind === "condition") toggleCondition(value);
     else if (kind === "match") toggleMatch(value);
     else if (kind === "precio") togglePrecio(value);
+    else if (kind === "venta") toggleVenta(value);
+    else if (kind === "buyer") toggleBuyer(value);
   }
 
   const hasActiveFilters =
@@ -1049,7 +1103,9 @@ export default function RevisionList() {
     typeFiltro.size > 0 ||
     conditionFiltro.size > 0 ||
     matchFiltro.size > 0 ||
-    precioFiltro.size > 0;
+    precioFiltro.size > 0 ||
+    ventaFiltro.size > 0 ||
+    buyerFiltro.size > 0;
 
   const grouped = useMemo(() => {
     const byArea = new Map<string, Row[]>();
@@ -1132,6 +1188,8 @@ export default function RevisionList() {
                 setConditionFiltro(new Set());
                 setMatchFiltro(new Set());
                 setPrecioFiltro(new Set());
+                setVentaFiltro(new Set());
+                setBuyerFiltro(new Set());
               }
             : undefined
         }
@@ -1157,6 +1215,17 @@ export default function RevisionList() {
               <div className="flex flex-wrap gap-2">
                 {REVIEW_STATUS_OPTIONS.map((opt) => (
                   <Pill key={opt.value} active={reviewStatusFiltro.has(opt.value)} onClick={() => toggleReviewStatus(opt.value)}>
+                    {opt.label}
+                  </Pill>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-1.5 block text-xs font-bold tracking-wide text-ink-soft uppercase">Venta</span>
+              <div className="flex flex-wrap gap-2">
+                {STATUS_OPTIONS.map((opt) => (
+                  <Pill key={opt.value} active={ventaFiltro.has(opt.value)} onClick={() => toggleVenta(opt.value)}>
                     {opt.label}
                   </Pill>
                 ))}
@@ -1215,6 +1284,25 @@ export default function RevisionList() {
                 </Pill>
               </div>
             </div>
+
+            {buyerLists.length > 0 && (
+              <div>
+                <span className="mb-1 block text-xs font-bold tracking-wide text-ink-soft uppercase">Comprador</span>
+                <p className="mb-1.5 text-xs text-ink-faint">Artículos que tiene en su lista (con o sin monto ofertado).</p>
+                <div className="flex flex-wrap gap-2">
+                  {namedBuyers.map((list) => (
+                    <Pill key={list.key} active={buyerFiltro.has(list.key)} onClick={() => toggleBuyer(list.key)}>
+                      {list.email} · {list.items.length}
+                    </Pill>
+                  ))}
+                  {anonymousBuyerCount > 0 && (
+                    <Pill active={buyerFiltro.has(ANON_BUYERS)} onClick={() => toggleBuyer(ANON_BUYERS)}>
+                      Anónimos · {anonymousBuyerCount}
+                    </Pill>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         }
       />
