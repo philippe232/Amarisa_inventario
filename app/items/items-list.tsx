@@ -58,13 +58,19 @@ function TierPillButton({
 export default function ItemsList() {
   const supabase = createClient();
   const router = useRouter();
-  const { role } = useSessionInfo();
+  const { role, loading: roleLoading } = useSessionInfo();
   const [creating, setCreating] = useState(false);
 
   // Disponibles vs Vendidos lives in the URL (?vista=vendidos) rather than
   // in state, so opening a sold article and coming back lands on the same
-  // view instead of dropping to Disponibles.
-  const viewingSold = useSearchParams().get("vista") === "vendidos";
+  // view instead of dropping to Disponibles. Only Editor/Owner get the
+  // Vendidos view: visitors are only ever shown what is still available.
+  const wantsSold = useSearchParams().get("vista") === "vendidos";
+  const viewingSold = wantsSold && !!role;
+  // An old Vendidos link opened by a visitor goes back to the plain list.
+  useEffect(() => {
+    if (wantsSold && !roleLoading && !role) router.replace("/items");
+  }, [wantsSold, roleLoading, role, router]);
   // Which tier pill is selected: the list opens on Equipo y muebles. Only
   // narrows the default list: a search ignores it (see filteredItems).
   const [tierPill, setTierPill] = useState<TierPill>("equipo");
@@ -72,6 +78,10 @@ export default function ItemsList() {
   const [items, setItems] = useState<ItemListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Still working out what to show: the fetch is in flight, or a Vendidos URL
+  // is waiting to learn whether the viewer is allowed to see it.
+  const waiting = loading || (wantsSold && roleLoading);
 
   const [search, setSearch] = useState("");
   // Multi-select per facet (OR within área, OR within tipo), AND across
@@ -360,8 +370,9 @@ export default function ItemsList() {
       />
 
       {/* Hidden while loading so the first paint never shows a view the
-          URL may not agree with. */}
-      {!loading && !error && (
+          URL may not agree with. (A Vendidos URL also waits for the role
+          check, so an admin never sees the visitor list flash by.) */}
+      {!waiting && !error && (
         <div className="px-3.5 pt-3">
           {viewingSold ? (
             <div className="flex items-center justify-between gap-3">
@@ -387,12 +398,14 @@ export default function ItemsList() {
                     </TierPillButton>
                   ))}
                 </div>
-                <Link
-                  href="/items?vista=vendidos"
-                  className="ml-auto flex h-9 items-center text-[13px] font-medium text-ink-soft underline underline-offset-2"
-                >
-                  Ver vendidos
-                </Link>
+                {role && (
+                  <Link
+                    href="/items?vista=vendidos"
+                    className="ml-auto flex h-9 items-center text-[13px] font-medium text-ink-soft underline underline-offset-2"
+                  >
+                    Ver vendidos
+                  </Link>
+                )}
               </div>
               {searching && <p className="mt-1.5 text-xs text-ink-soft">La búsqueda incluye todas las categorías.</p>}
             </>
@@ -400,7 +413,7 @@ export default function ItemsList() {
         </div>
       )}
 
-      {loading ? (
+      {waiting ? (
         <p className="p-4 text-sm text-ink-soft">Cargando...</p>
       ) : error ? (
         <p className="p-4 text-sm text-red-600">Error: {error}</p>

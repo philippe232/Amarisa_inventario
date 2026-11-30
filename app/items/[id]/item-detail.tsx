@@ -45,12 +45,19 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
 
 export default function ItemDetail({ id }: { id: string }) {
   const supabase = createClient();
-  const { role } = useSessionInfo();
+  const { role, loading: roleLoading } = useSessionInfo();
 
   const [item, setItem] = useState<Item | null>(null);
   // The top bar shows this article's name and ref# (with a back button)
   // instead of the brand while the page is open.
-  useTopBar({ title: item ? getDisplayName(item) : "Artículo", subtitle: item?.ref_code ?? null, back: true });
+  // A sold article is hidden from visitors (see below), so its name and ref#
+  // stay out of the bar too until the role check says the viewer is an admin.
+  const hiddenFromVisitor = item?.status === "sold" && !role;
+  useTopBar({
+    title: item && !hiddenFromVisitor ? getDisplayName(item) : "Artículo",
+    subtitle: hiddenFromVisitor ? null : (item?.ref_code ?? null),
+    back: true,
+  });
   const [photos, setPhotos] = useState<ItemPhoto[]>([]);
   const [links, setLinks] = useState<ItemLink[]>([]);
   const [loading, setLoading] = useState(true);
@@ -220,6 +227,13 @@ export default function ItemDetail({ id }: { id: string }) {
   if (loading) return <p className="p-4 text-sm text-ink-soft">Cargando...</p>;
   if (error) return <p className="p-4 text-sm text-red-600">Error: {error}</p>;
   if (!item) return null;
+  // Visitors only see what is still available: a sold article (reached from an
+  // old link, say) says so instead of showing the page. Editor/Owner still see
+  // everything; the role check is awaited so an admin never sees the message.
+  if (item.status === "sold") {
+    if (roleLoading) return <p className="p-4 text-sm text-ink-soft">Cargando...</p>;
+    if (!role) return <p className="p-4 text-sm text-ink-soft">Este artículo ya no está disponible.</p>;
+  }
 
   const displayName = getDisplayName(item);
   // Units a buyer can still ask for: what hasn't been sold yet.
